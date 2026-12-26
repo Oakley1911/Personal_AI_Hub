@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f4f7f5;
+  --surface: #ffffff;
+  --surface-2: #f0f4f2;
+  --text: #0f172a;
+  --text-muted: #5b6b65;
+  --border: #e2e8e5;
+  --sidebar-bg: #0e2b1f;
+  --sidebar-surface: #133a2a;
+  --sidebar-text: #d7e6df;
+  --accent: #b4f105;
+  --accent-dark: #0e2b1f;
+  --ok: #10b981;
+  --ok-bg: #ecfdf5;
+  --warn: #f59e0b;
+  --warn-bg: #fffbeb;
+  --danger: #ef4444;
+  --danger-bg: #fef2f2;
+  --info: #3b82f6;
+  --info-bg: #eff6ff;
+  --shadow: 0 4px 18px rgba(14, 43, 31, 0.06);
+  --shadow-lg: 0 18px 40px rgba(14, 43, 31, 0.16);
+  --radius: 18px;
+  --radius-sm: 12px;
+}
+
+html[data-theme="dark"] {
+  --bg: #08120e;
+  --surface: #101f18;
+  --surface-2: #162b22;
+  --text: #eff6f2;
+  --text-muted: #8fa89c;
+  --border: #1e3a2d;
+  --sidebar-bg: #0b1b14;
+  --sidebar-surface: #12281f;
+  --ok-bg: rgba(16, 185, 129, 0.14);
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --danger-bg: rgba(239, 68, 68, 0.14);
+  --info-bg: rgba(59, 130, 246, 0.14);
+  --shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
