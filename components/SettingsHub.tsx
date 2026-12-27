@@ -13,6 +13,8 @@ const PREFS_KEY = 'personal_ai_hub_context_prefs_v1';
 
 export default function SettingsHub() {
   const [userEmail, setUserEmail] = useState<string>('-');
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [connectingService, setConnectingService] = useState<'Gmail' | 'Google Drive' | null>(null);
   const [prefs, setPrefs] = useState<AiContextPrefs>({
     planner: true,
     academic: true,
@@ -20,11 +22,26 @@ export default function SettingsHub() {
   });
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
+
     supabase.auth.getUser().then(({ data }) => {
-      setUserEmail(data.user?.email ?? '-');
+      const user = data.user;
+      setUserEmail(user?.email ?? '-');
+      const hasGoogleIdentity = Boolean(
+        user?.identities?.some((id) => id.provider === 'google')
+      );
+      if (hasGoogleIdentity) {
+        setGoogleConnected(true);
+      }
+    });
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.provider_token) {
+        setGoogleConnected(true);
+      }
     });
 
     try {
@@ -55,10 +72,38 @@ export default function SettingsHub() {
     }
   }, [prefs, loaded]);
 
-  function handleConnectPlaceholder(service: 'Gmail' | 'Google Drive') {
-    setNotice(
-      `Koneksi ${service} memerlukan setup Google Cloud OAuth & Supabase Provider di tahap berikutnya.`
-    );
+  async function handleConnectGoogle(service: 'Gmail' | 'Google Drive') {
+    setNotice(null);
+    setErrorMsg(null);
+    setConnectingService(service);
+
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/`,
+          scopes: [
+            'https://www.googleapis.com/auth/drive.readonly',
+            'https://www.googleapis.com/auth/gmail.readonly',
+          ].join(' '),
+          queryParams: {
+            access_type: 'offline',
+            prompt: 'consent',
+          },
+        },
+      });
+
+      if (error) throw error;
+      setNotice(`Mengarahkan ke halaman izin Google untuk ${service}...`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : `Gagal menghubungkan ${service}. Pastikan Redirect URL Supabase sudah diatur.`
+      );
+      setConnectingService(null);
+    }
   }
 
   return (
@@ -79,6 +124,22 @@ export default function SettingsHub() {
           <button
             type="button"
             onClick={() => setNotice(null)}
+            className="font-bold text-sm px-1 cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div
+          className="rounded-xl px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2"
+          style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
+        >
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
             className="font-bold text-sm px-1 cursor-pointer"
           >
             ×
@@ -140,9 +201,13 @@ export default function SettingsHub() {
                 </div>
                 <span
                   className="text-[10px] font-bold px-2.5 py-0.5 rounded-full"
-                  style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}
+                  style={
+                    googleConnected
+                      ? { background: 'var(--ok-bg)', color: 'var(--ok)' }
+                      : { background: 'var(--surface-2)', color: 'var(--text-muted)' }
+                  }
                 >
-                  Belum Terhubung
+                  {googleConnected ? 'Terhubung' : 'Belum Terhubung'}
                 </span>
               </div>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
@@ -152,11 +217,16 @@ export default function SettingsHub() {
 
             <button
               type="button"
-              onClick={() => handleConnectPlaceholder(svc.name)}
-              className="w-full rounded-xl py-2.5 text-xs font-extrabold cursor-pointer"
+              disabled={connectingService !== null}
+              onClick={() => handleConnectGoogle(svc.name)}
+              className="w-full rounded-xl py-2.5 text-xs font-extrabold cursor-pointer disabled:opacity-50"
               style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
             >
-              Hubungkan {svc.name}
+              {connectingService === svc.name
+                ? 'Menghubungkan...'
+                : googleConnected
+                ? `Perbarui Izin ${svc.name}`
+                : `Hubungkan ${svc.name}`}
             </button>
           </div>
         ))}
