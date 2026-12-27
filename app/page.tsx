@@ -763,6 +763,10 @@ export default function HomePage() {
     setAiAsking(true);
 
     try {
+      const supabase = getSupabaseBrowserClient();
+      const { data: sessionData } = await supabase.auth.getSession();
+      const googleToken = sessionData.session?.provider_token ?? '';
+
       const activeWs = workspaces.find((w) => w.id === selectedWorkspaceId);
       const res = await fetch('/api/ai', {
         method: 'POST',
@@ -778,6 +782,7 @@ export default function HomePage() {
           fileName: aiFileName,
           fileContent: aiFileContent,
           useSearch: aiUseSearch,
+          googleToken,
         }),
       });
 
@@ -787,7 +792,6 @@ export default function HomePage() {
       const replyText =
         typeof payload?.reply === 'string' ? payload.reply : 'Tidak ada jawaban.';
 
-      const supabase = getSupabaseBrowserClient();
       const { data: savedLog, error: logError } = await supabase
         .from('ai_logs')
         .insert({
