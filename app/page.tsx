@@ -35,6 +35,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { taskSchema, workspaceSchema } from '@/lib/validation';
 import { scheduleTaskReminder, openInGoogleCalendar } from '@/lib/nativeActions';
 import AcademicCenter from '@/components/AcademicCenter';
+import AccountSettingsPanel from '@/components/AccountSettingsPanel';
 import AnimatedProgressCard from '@/components/AnimatedProgressCard';
 import DataBackupCard from '@/components/DataBackupCard';
 import IdeaWorkspace from '@/components/IdeaWorkspace';
@@ -141,12 +142,10 @@ export default function HomePage() {
   const [tasksLoading, setTasksLoading] = useState(false);
   const [taskSaving, setTaskSaving] = useState(false);
 
-  // State Sub-Tugas (disimpan di localStorage agar tidak perlu ubah skema Supabase)
   const [subtasksMap, setSubtasksMap] = useState<Record<string, SubtaskItem[]>>({});
   const [openSubtaskTaskId, setOpenSubtaskTaskId] = useState<string | null>(null);
   const [newSubtaskText, setNewSubtaskText] = useState('');
 
-  // State untuk Edit Tugas inline
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -160,12 +159,10 @@ export default function HomePage() {
   const [aiLogsLoading, setAiLogsLoading] = useState(false);
   const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
-  // State untuk Upload File Tugas (PDF, DOCX, TXT, dll) & Riset Google
   const [aiFileName, setAiFileName] = useState('');
   const [aiFileContent, setAiFileContent] = useState('');
   const [aiUseSearch, setAiUseSearch] = useState(false);
 
-  // State ringkasan gabungan dari Academic Center & Organization Hub
   const [academicTotal, setAcademicTotal] = useState(0);
   const [academicDone, setAcademicDone] = useState(0);
   const [orgProjectCount, setOrgProjectCount] = useState(0);
@@ -176,7 +173,6 @@ export default function HomePage() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Muat sub-tugas dari localStorage saat daftar tugas berubah
   useEffect(() => {
     if (typeof window === 'undefined' || tasks.length === 0) return;
     const loaded: Record<string, SubtaskItem[]> = {};
@@ -306,7 +302,6 @@ export default function HomePage() {
     try {
       const supabase = getSupabaseBrowserClient();
 
-      // 1. Ambil tugas kuliah dari academic_items
       const { data: academicData } = await supabase
         .from('academic_items')
         .select('id, status')
@@ -317,7 +312,6 @@ export default function HomePage() {
       setAcademicTotal(assignments.length);
       setAcademicDone(assignments.filter((a) => a.status === 'done').length);
 
-      // 2. Ambil proyek organisasi dari org_items
       const { data: orgData } = await supabase
         .from('org_items')
         .select('id, role_or_pic, status')
@@ -395,7 +389,6 @@ export default function HomePage() {
     }
   }, [user, selectedWorkspaceId, loadTasks, loadAiLogs]);
 
-  // Refresh data Academic & Organisasi setiap kali kembali ke Dashboard
   useEffect(() => {
     if (user && page === 'dashboard') {
       loadDashboardSummary(user.id);
@@ -682,11 +675,15 @@ export default function HomePage() {
   async function handleRemindTask(task: TaskItem) {
     setErrorMsg(null);
     try {
+      const prefDelay =
+        typeof window !== 'undefined'
+          ? Math.max(1, Number(localStorage.getItem('pref_reminder_delay') || '5') || 5)
+          : 5;
       const msg = await scheduleTaskReminder(
         task.title,
         task.notes,
         task.due_date,
-        5
+        prefDelay
       );
       setMessage(msg);
     } catch (err) {
@@ -721,7 +718,6 @@ export default function HomePage() {
     }
   }
 
-  // Kirim file ke /api/parse-file (mendukung .pdf, .docx, .txt, .md, .csv, .json)
   async function handleSelectAiFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -956,7 +952,6 @@ export default function HomePage() {
 
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
 
-  // Perhitungan gabungan: Daily Planner + Academic Center + Organization Hub
   const plannerDone = tasks.filter((t) => t.status === 'done').length;
   const plannerPct = tasks.length ? Math.round((plannerDone / tasks.length) * 100) : 0;
   const academicPct = academicTotal ? Math.round((academicDone / academicTotal) * 100) : 0;
@@ -1024,7 +1019,6 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
-      {/* BACKDROP GELAP SAAT MENU SAMPING HP TERBUKA */}
       {mobileMenuOpen && (
         <div
           className="fixed inset-0 bg-black/50 z-30 md:hidden"
@@ -1032,7 +1026,6 @@ export default function HomePage() {
         />
       )}
 
-      {/* SIDEBAR HIJAU TUA (Drawer di HP, Tetap di Desktop) */}
       <aside
         className={`fixed md:static inset-y-0 left-0 z-40 w-64 shrink-0 flex flex-col justify-between p-4 gap-6 overflow-y-auto transition-transform duration-200 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
@@ -1040,7 +1033,6 @@ export default function HomePage() {
         style={{ background: 'var(--sidebar-bg)', color: 'var(--sidebar-text)' }}
       >
         <div className="space-y-6">
-          {/* Brand */}
           <div className="flex items-center justify-between gap-2 px-2 pt-1">
             <div className="flex items-center gap-3">
               <div
@@ -1064,7 +1056,6 @@ export default function HomePage() {
             </button>
           </div>
 
-          {/* Menu Navigasi */}
           <div className="space-y-1">
             <div className="text-[10px] uppercase tracking-widest px-3 mb-2 opacity-60 font-bold">
               Workspace
@@ -1095,7 +1086,6 @@ export default function HomePage() {
             })}
           </div>
 
-          {/* Daftar Workspace */}
           <div className="space-y-2">
             <div className="flex items-center justify-between px-3">
               <span className="text-[10px] uppercase tracking-widest opacity-60 font-bold">
@@ -1192,7 +1182,6 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* Profil & Logout */}
         <div className="pt-3 space-y-2" style={{ borderTop: '1px solid rgba(255,255,255,0.1)' }}>
           <div className="flex items-center gap-2.5 px-2">
             <div
@@ -1217,9 +1206,7 @@ export default function HomePage() {
         </div>
       </aside>
 
-      {/* KOLOM UTAMA */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* TOPBAR */}
         <header
           className="h-16 sticky top-0 z-20 flex items-center justify-between gap-3 px-4 md:px-5"
           style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
@@ -1264,7 +1251,6 @@ export default function HomePage() {
           </div>
         </header>
 
-        {/* KONTEN (pb-24 di HP agar tidak tertutup bottom nav) */}
         <main className="flex-1 p-5 pb-24 md:p-7 md:pb-7 max-w-6xl w-full mx-auto space-y-5">
           {message && (
             <div
@@ -1311,6 +1297,7 @@ export default function HomePage() {
             <OrganizationHub />
           ) : page === 'settings' ? (
             <div className="space-y-5">
+              <AccountSettingsPanel />
               <SettingsHub />
               <DataBackupCard />
             </div>
@@ -1337,7 +1324,6 @@ export default function HomePage() {
             </div>
           ) : page === 'dashboard' ? (
             <>
-              {/* Hero Card Hijau Tua */}
               <section
                 className="rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4"
                 style={{ background: 'var(--sidebar-bg)', color: '#fff', boxShadow: 'var(--shadow)' }}
@@ -1378,7 +1364,6 @@ export default function HomePage() {
                 </div>
               </section>
 
-              {/* Kartu Statistik Gabungan */}
               <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
                   {
@@ -1429,7 +1414,6 @@ export default function HomePage() {
                 ))}
               </section>
 
-              {/* Progress Bar Beranimasi (Circular Gauge + Shimmer) */}
               <AnimatedProgressCard
                 total={totalCombined}
                 done={doneCombined}
@@ -1440,7 +1424,6 @@ export default function HomePage() {
             </>
           ) : page === 'planner' ? (
             <div className="grid gap-5 lg:grid-cols-3">
-              {/* Form Tugas */}
               <form
                 onSubmit={handleCreateTask}
                 className="rounded-2xl p-5 space-y-3 h-fit"
@@ -1502,7 +1485,6 @@ export default function HomePage() {
                 </button>
               </form>
 
-              {/* Daftar Tugas */}
               <div
                 className="lg:col-span-2 rounded-2xl p-5 space-y-4"
                 style={{ background: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow)' }}
@@ -1528,7 +1510,6 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                {/* Kolom Pencarian & Dropdown Urutkan */}
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
                     <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
@@ -1761,7 +1742,6 @@ export default function HomePage() {
                             </button>
                           </div>
 
-                          {/* Panel Sub-Tugas (Checklist Kecil) */}
                           {isSubOpen && (
                             <div
                               className="pt-2.5 space-y-2"
@@ -1832,7 +1812,6 @@ export default function HomePage() {
             </div>
           ) : (
             <div className="grid gap-5 lg:grid-cols-5">
-              {/* Form AI */}
               <form
                 onSubmit={handleAskAi}
                 className="lg:col-span-2 rounded-2xl p-5 space-y-4 h-fit"
@@ -1847,7 +1826,6 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                {/* Tombol Briefing Hari Ini */}
                 <button
                   type="button"
                   disabled={aiAsking}
@@ -1884,7 +1862,6 @@ export default function HomePage() {
                   style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
                 />
 
-                {/* Lampiran File Tugas & Toggle Riset Google */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <label
@@ -1956,7 +1933,6 @@ export default function HomePage() {
                 </button>
               </form>
 
-              {/* Riwayat AI */}
               <div
                 className="lg:col-span-3 rounded-2xl p-5 space-y-3"
                 style={{ background: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow)' }}
@@ -2021,7 +1997,6 @@ export default function HomePage() {
         </main>
       </div>
 
-      {/* BOTTOM NAVIGATION BAR (Khusus Layar HP dengan Tombol Tengah AI) */}
       <nav
         className="md:hidden fixed bottom-0 inset-x-0 z-20 grid grid-cols-5 h-16 px-2 items-center"
         style={{
@@ -2030,7 +2005,6 @@ export default function HomePage() {
         }}
         aria-label="Navigasi utama mobile"
       >
-        {/* 1. Dashboard */}
         <button
           type="button"
           onClick={() => setPage('dashboard')}
@@ -2043,7 +2017,6 @@ export default function HomePage() {
           <span className="text-[10px] font-bold">Dashboard</span>
         </button>
 
-        {/* 2. Academic */}
         <button
           type="button"
           onClick={() => setPage('academic')}
@@ -2056,7 +2029,6 @@ export default function HomePage() {
           <span className="text-[10px] font-bold">Academic</span>
         </button>
 
-        {/* 3. TENGAH: Ikon AI */}
         <div className="flex items-center justify-center">
           <button
             type="button"
@@ -2073,7 +2045,6 @@ export default function HomePage() {
           </button>
         </div>
 
-        {/* 4. Planner */}
         <button
           type="button"
           onClick={() => setPage('planner')}
@@ -2086,7 +2057,6 @@ export default function HomePage() {
           <span className="text-[10px] font-bold">Planner</span>
         </button>
 
-        {/* 5. Menu Lainnya (buka drawer samping) */}
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
