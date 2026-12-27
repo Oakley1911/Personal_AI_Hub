@@ -25,11 +25,33 @@ const GROQ_FALLBACK_LIST = [
   'llama-3.1-8b-instant',
 ];
 
-// Ambil 5 email terbaru dari Gmail API
+// Ambil kata kunci pencarian file dari kalimat pengguna (contoh: "tolong carikan file skripsi")
+function extractDriveKeyword(prompt: string): string | null {
+  const cleaned = prompt.trim();
+  const patterns = [
+    /(?:carikan|cari|temukan|buka|lihat|mana)\s+(?:file|dokumen|berkas|pdf|doc|excel|sheet|slide)?\s*["']?([^"'?.!,]+)["']?/i,
+    /(?:file|dokumen|berkas)\s+(?:bernama|tentang|yang)?\s*["']?([^"'?.!,]+)["']?/i,
+  ];
+
+  for (const regex of patterns) {
+    const match = cleaned.match(regex);
+    if (match && match[1]) {
+      const candidate = match[1]
+        .replace(/\b(di|google|drive|saya|aku|ku|tolong|donk|dong|ya|yg|yang|ada|gak|nggak|bisa)\b/gi, '')
+        .trim();
+      if (candidate.length >= 2) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+// Ambil 10 email terbaru dari Gmail API
 async function fetchGmailSummary(accessToken: string): Promise<string> {
   try {
     const listRes = await fetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5',
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10',
       {
         headers: { Authorization: `Bearer ${accessToken}` },
         signal: AbortSignal.timeout(8000),
@@ -73,35 +95,90 @@ async function fetchGmailSummary(accessToken: string): Promise<string> {
   }
 }
 
-// Ambil 5 file terbaru dari Google Drive API
-async function fetchDriveSummary(accessToken: string): Promise<string> {
+// Cari file spesifik berdasarkan kata kunci + tampilkan 10 file terbaru dari Google Drive API
+async function fetchDriveSummary(
+  accessToken: string,
+  userPrompt: string
+): Promise<string> {
   try {
-    const url =
-      'https://www.googleapis.com/drive/v3/files?pageSize=5&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,modifiedTime)&q=trashed=false';
-    const res = await fetch(url, {
+    const keyword = extractDriveKeyword(userPrompt);
+    const sections: string[] = [];
+
+    // 1. Jika ada kata kunci pencarian di chat, cari langsung di seluruh Google Drive
+    if (keyword) {
+      const safeKeyword = keyword.replace(/'/g, "\\'");
+      const query = encodeURIComponent(
+        `trashed = false and name contains '${safeKeyword}'`
+      );
+      const searchUrl = `https://www.googleapis.com/drive/v3/files?pageSize=10&fields=files(id,name,mimeType,modifiedTime,webViewLink)&q=${query}`;
+      const searchRes = await fetch(searchUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (searchRes.ok) {
+        const searchData = await searchRes.json();
+        const found: Array<{
+          name: string;
+          mimeType: string;
+          modifiedTime?: string;
+          webViewLink?: string;
+        }> = searchData.files ?? [];
+
+        if (found.length > 0) {
+          const list = found
+            .map(
+              (f, idx) =>
+                `${idx + 1}. ${f.name} (Diubah: ${
+                  f.modifiedTime ? f.modifiedTime.slice(0, 10) : '-'
+                })${f.webViewLink ? ` | Link: ${f.webViewLink}` : ''}`
+            )
+            .join('\n');
+          sections.push(`HASIL PENCARIAN DRIVE UNTUK "${keyword}":\n${list}`);
+        } else {
+          sections.push(
+            `HASIL PENCARIAN DRIVE UNTUK "${keyword}": Tidak ditemukan file dengan nama yang cocok.`
+          );
+        }
+      }
+    }
+
+    // 2. Tetap ambil 10 file terbaru sebagai konteks tambahan
+    const recentUrl =
+      'https://www.googleapis.com/drive/v3/files?pageSize=10&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,modifiedTime,webViewLink)&q=trashed=false';
+    const res = await fetch(recentUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(8000),
     });
+
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       return `Gagal mengakses Drive (Status ${res.status}): ${errText}`;
     }
+
     const data = await res.json();
     const files: Array<{
       name: string;
       mimeType: string;
       modifiedTime?: string;
+      webViewLink?: string;
     }> = data.files ?? [];
-    if (files.length === 0) return 'Tidak ada file di Google Drive.';
 
-    return files
-      .map(
-        (f, idx) =>
-          `${idx + 1}. ${f.name} (Tipe: ${f.mimeType}, Diubah: ${
-            f.modifiedTime ? f.modifiedTime.slice(0, 10) : '-'
-          })`
-      )
-      .join('\n');
+    if (files.length === 0) {
+      sections.push('Tidak ada file di Google Drive.');
+    } else {
+      const recentList = files
+        .map(
+          (f, idx) =>
+            `${idx + 1}. ${f.name} (Tipe: ${f.mimeType}, Diubah: ${
+              f.modifiedTime ? f.modifiedTime.slice(0, 10) : '-'
+            })${f.webViewLink ? ` | Link: ${f.webViewLink}` : ''}`
+        )
+        .join('\n');
+      sections.push(`10 FILE TERBARU DI GOOGLE DRIVE:\n${recentList}`);
+    }
+
+    return sections.join('\n\n');
   } catch {
     return 'Gagal mengambil data Google Drive (timeout atau gangguan koneksi).';
   }
@@ -265,14 +342,15 @@ export async function POST(request: Request) {
     if (googleToken) {
       const [gmailSummary, driveSummary] = await Promise.all([
         fetchGmailSummary(googleToken),
-        fetchDriveSummary(googleToken),
+        fetchDriveSummary(googleToken, prompt),
       ]);
-      googleSection = `\n\nRIWAYAT GMAIL TERBARU:\n${gmailSummary}\n\nFILE GOOGLE DRIVE TERBARU:\n${driveSummary}`;
+      googleSection = `\n\nRIWAYAT GMAIL TERBARU:\n${gmailSummary}\n\nDATA GOOGLE DRIVE:\n${driveSummary}`;
     }
 
     const fullPrompt = [
       `Kamu adalah asisten produktivitas pribadi di aplikasi "Personal AI Hub".`,
       `Jawab dalam bahasa Indonesia yang jelas, terstruktur, dan langsung ke inti.`,
+      `Jika pengguna mencari file di Google Drive dan link-nya tersedia di data, sertakan langsung link Google Drive tersebut agar mudah dibuka.`,
       `Workspace aktif: ${workspaceName}`,
       `Daftar tugas pengguna:\n${taskSummary}${fileSection}${googleSection}`,
       `\nPertanyaan pengguna:\n${prompt || 'Analisis dan rangkum lampiran file di atas.'}`,
