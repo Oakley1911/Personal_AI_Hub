@@ -1,192 +1,170 @@
 import { NextResponse } from 'next/server';
 
-type GroundingSource = {
+type TaskInput = {
   title: string;
-  url: string;
+  priority: string;
+  notes?: string;
 };
 
-function extractReplyText(data: Record<string, unknown>): string {
-  const candidates = data?.candidates;
-  if (Array.isArray(candidates) && candidates.length > 0) {
-    const first = candidates[0] as {
-      content?: { parts?: Array<{ text?: string }> };
-    };
-    const partsText = first?.content?.parts
-      ?.map((p) => (typeof p?.text === 'string' ? p.text : ''))
-      .filter(Boolean)
-      .join('\n');
-    if (partsText) return partsText;
-  }
+type RequestBody = {
+  prompt?: string;
+  workspaceName?: string;
+  tasks?: TaskInput[];
+  fileName?: string;
+  fileContent?: string;
+  useSearch?: boolean;
+};
 
-  const output = data?.output;
-  if (Array.isArray(output)) {
-    const texts: string[] = [];
-    for (const item of output) {
-      const msg = item as {
-        content?: Array<{ text?: string }>;
-        text?: string;
-      };
-      if (typeof msg?.text === 'string' && msg.text) {
-        texts.push(msg.text);
-      }
-      if (Array.isArray(msg?.content)) {
-        for (const part of msg.content) {
-          if (typeof part?.text === 'string' && part.text) {
-            texts.push(part.text);
-          }
-        }
-      }
-    }
-    if (texts.length > 0) return texts.join('\n');
-  }
+const MODEL_FALLBACK_LIST = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
 
-  if (typeof data?.text === 'string' && data.text) {
-    return data.text;
-  }
+async function callGeminiModel({
+  apiKey,
+  model,
+  fullPrompt,
+  useSearch,
+}: {
+  apiKey: string;
+  model: string;
+  fullPrompt: string;
+  useSearch: boolean;
+}) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+    apiKey
+  )}`;
 
-  return 'Tidak ada jawaban yang dihasilkan oleh AI.';
-}
-
-function extractSources(data: Record<string, unknown>): GroundingSource[] {
-  const candidates = data?.candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) return [];
-
-  const first = candidates[0] as {
-    groundingMetadata?: {
-      groundingChunks?: Array<{
-        web?: { uri?: string; title?: string };
-      }>;
-    };
+  const payload: Record<string, unknown> = {
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: fullPrompt }],
+      },
+    ],
   };
 
-  const chunks = first?.groundingMetadata?.groundingChunks;
-  if (!Array.isArray(chunks)) return [];
-
-  const seen = new Set<string>();
-  const sources: GroundingSource[] = [];
-
-  for (const chunk of chunks) {
-    const url = chunk?.web?.uri;
-    const title = chunk?.web?.title || url || 'Sumber Web';
-    if (typeof url === 'string' && url.startsWith('http') && !seen.has(url)) {
-      seen.add(url);
-      sources.push({ title, url });
-    }
+  if (useSearch) {
+    payload.tools = [{ google_search: {} }];
   }
 
-  return sources.slice(0, 6);
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
 }
 
-export async function POST(req: Request) {
+export async function POST(request: Request) {
   try {
-    const body = await req.json();
-    const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
-    const workspaceName =
-      typeof body?.workspaceName === 'string' ? body.workspaceName : 'Workspace';
-    const tasks = Array.isArray(body?.tasks) ? body.tasks : [];
-
-    // Data file opsional dari fitur Upload/Import
-    const fileName =
-      typeof body?.fileName === 'string' ? body.fileName.trim() : '';
-    const fileContent =
-      typeof body?.fileContent === 'string' ? body.fileContent.trim() : '';
-
-    // Mode riset mendalam (default: true jika user meminta riset/jurnal/sumber)
-    const useSearch = Boolean(body?.useSearch);
-
-    if (!prompt && !fileContent) {
-      return NextResponse.json(
-        { error: 'Pertanyaan (prompt) atau file wajib diisi.' },
-        { status: 400 }
-      );
-    }
-
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
-        {
-          error:
-            'GEMINI_API_KEY belum diisi di .env.local. Pastikan sudah menambahkan dan menyimpan lalu restart server (npm.cmd run dev).',
-        },
+        { error: 'GEMINI_API_KEY belum diatur di .env.local atau Vercel.' },
         { status: 500 }
+      );
+    }
+
+    const body = (await request.json()) as RequestBody;
+    const prompt = body.prompt?.trim() ?? '';
+    const workspaceName = body.workspaceName?.trim() || 'Workspace';
+    const tasks = Array.isArray(body.tasks) ? body.tasks : [];
+    const fileName = body.fileName?.trim() ?? '';
+    const fileContent = body.fileContent?.trim() ?? '';
+    const useSearch = Boolean(body.useSearch);
+
+    if (!prompt && !fileContent) {
+      return NextResponse.json(
+        { error: 'Pertanyaan atau file tidak boleh kosong.' },
+        { status: 400 }
       );
     }
 
     const taskSummary =
       tasks.length > 0
         ? tasks
+            .slice(0, 20)
             .map(
-              (
-                t: { title?: string; priority?: string; notes?: string },
-                i: number
-              ) =>
-                `${i + 1}. ${t.title ?? 'Tanpa judul'} (prioritas: ${t.priority ?? 'medium'})${t.notes ? ` - ${t.notes}` : ''}`
+              (t, idx) =>
+                `${idx + 1}. [${t.priority.toUpperCase()}] ${t.title}${
+                  t.notes ? ` - ${t.notes}` : ''
+                }`
             )
             .join('\n')
-        : 'Belum ada tugas di workspace ini.';
+        : 'Tidak ada tugas aktif saat ini.';
 
     const fileSection = fileContent
-      ? `\n\n=== TUGAS DARI FILE: ${fileName || 'dokumen.txt'} ===\n${fileContent.slice(0, 15000)}\n=== AKHIR FILE ===\n`
+      ? `\n\nLAMPIRAN FILE (${fileName || 'Dokumen'}):\n${fileContent.slice(0, 12000)}`
       : '';
 
-    const fullPrompt = `Kamu adalah asisten akademik dan produktivitas cerdas di dalam aplikasi Personal AI Hub.
-Jawablah dalam bahasa Indonesia yang jelas, terstruktur, ramah, dan langsung ke inti.
-${fileContent ? 'Karena pengguna melampirkan file, awali jawabanmu dengan penanda "Tugas dari File: ' + (fileName || 'dokumen.txt') + '" lalu berikan ringkasan poin penting serta analisis/langkah penyelesaiannya.' : ''}
-${useSearch ? 'Utamakan sumber resmi, buku, atau jurnal akademik yang kredibel. Jangan pernah mengarang tautan atau referensi.' : ''}
+    const fullPrompt = [
+      `Kamu adalah asisten produktivitas pribadi di aplikasi "Personal AI Hub".`,
+      `Jawab dalam bahasa Indonesia yang jelas, terstruktur, dan langsung ke inti.`,
+      `Workspace aktif: ${workspaceName}`,
+      `Daftar tugas pengguna:\n${taskSummary}${fileSection}`,
+      `\nPertanyaan pengguna:\n${prompt || 'Analisis dan rangkum lampiran file di atas.'}`,
+    ].join('\n');
 
-Konteks Workspace: ${workspaceName}
-Daftar Tugas saat ini:
-${taskSummary}${fileSection}
+    let lastError = 'Gagal menghubungi layanan AI.';
 
-Pertanyaan / Instruksi pengguna:
-${prompt || 'Tolong analisis dan rangkum isi file ini.'}`;
+    for (const model of MODEL_FALLBACK_LIST) {
+      // 1. Coba sesuai pengaturan useSearch dari pengguna
+      const attempt = await callGeminiModel({
+        apiKey,
+        model,
+        fullPrompt,
+        useSearch,
+      });
 
-    const requestBody: Record<string, unknown> = {
-      contents: [{ parts: [{ text: fullPrompt }] }],
-    };
+      if (attempt.ok) {
+        const reply =
+          attempt.data?.candidates?.[0]?.content?.parts
+            ?.map((p: { text?: string }) => p.text ?? '')
+            .join('')
+            .trim() || 'Tidak ada jawaban dari AI.';
 
-    if (useSearch) {
-      requestBody.tools = [{ google_search: {} }];
-    }
-
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody),
+        return NextResponse.json({ reply, modelUsed: model });
       }
+
+      lastError =
+        attempt.data?.error?.message ||
+        `Error ${attempt.status} pada model ${model}`;
+
+      // 2. Jika useSearch aktif dan gagal karena kuota/fitur, coba ulang tanpa search di model yang sama
+      if (useSearch && (attempt.status === 429 || attempt.status === 400 || attempt.status === 503)) {
+        const retryWithoutSearch = await callGeminiModel({
+          apiKey,
+          model,
+          fullPrompt,
+          useSearch: false,
+        });
+
+        if (retryWithoutSearch.ok) {
+          const reply =
+            retryWithoutSearch.data?.candidates?.[0]?.content?.parts
+              ?.map((p: { text?: string }) => p.text ?? '')
+              .join('')
+              .trim() || 'Tidak ada jawaban dari AI.';
+
+          return NextResponse.json({
+            reply: `${reply}\n\n(Catatan: Riset Google sedang mencapai batas, jawaban dibuat tanpa pencarian web.)`,
+            modelUsed: model,
+          });
+        }
+      }
+    }
+
+    return NextResponse.json(
+      { error: `Semua model AI sedang sibuk/terkena limit: ${lastError}` },
+      { status: 429 }
     );
-
-    const data = (await response.json()) as Record<string, unknown>;
-
-    if (!response.ok) {
-      const apiError =
-        (data as { error?: { message?: string } })?.error?.message ??
-        'Gagal menghubungi Gemini API.';
-      return NextResponse.json({ error: apiError }, { status: response.status });
-    }
-
-    let reply = extractReplyText(data);
-    const sources = extractSources(data);
-
-    // Lampirkan daftar sumber asli dari Google Search Grounding jika ada
-    if (sources.length > 0) {
-      const sourcesText = sources
-        .map((s, i) => `${i + 1}. ${s.title} — ${s.url}`)
-        .join('\n');
-      reply += `\n\nSumber Referensi:\n${sourcesText}`;
-    }
-
-    return NextResponse.json({ reply, sources });
   } catch (err) {
     return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Terjadi kesalahan pada server AI.',
-      },
+      { error: err instanceof Error ? err.message : 'Terjadi kesalahan server AI.' },
       { status: 500 }
     );
   }

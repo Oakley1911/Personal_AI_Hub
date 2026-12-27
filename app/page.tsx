@@ -5,6 +5,10 @@ import type { User } from '@supabase/supabase-js';
 import {
   Bell,
   CalendarPlus,
+  Check,
+  CheckSquare,
+  Clock,
+  Copy,
   FileText,
   FolderOpen,
   Globe,
@@ -16,10 +20,13 @@ import {
   Moon,
   MoreHorizontal,
   Paperclip,
+  Pencil,
   Plus,
+  Search,
   Settings,
   Sparkles,
   Sun,
+  Timer,
   Trash2,
   Users,
   X,
@@ -29,9 +36,11 @@ import { taskSchema, workspaceSchema } from '@/lib/validation';
 import { scheduleTaskReminder, openInGoogleCalendar } from '@/lib/nativeActions';
 import AcademicCenter from '@/components/AcademicCenter';
 import AnimatedProgressCard from '@/components/AnimatedProgressCard';
+import DataBackupCard from '@/components/DataBackupCard';
 import IdeaWorkspace from '@/components/IdeaWorkspace';
 import KnowledgeFiles from '@/components/KnowledgeFiles';
 import OrganizationHub from '@/components/OrganizationHub';
+import PomodoroTimer from '@/components/PomodoroTimer';
 import SettingsHub from '@/components/SettingsHub';
 
 type WorkspaceItem = {
@@ -48,7 +57,14 @@ type TaskItem = {
   notes: string;
   status: 'todo' | 'in_progress' | 'done';
   priority: 'low' | 'medium' | 'high';
+  due_date: string | null;
   created_at: string;
+};
+
+type SubtaskItem = {
+  id: string;
+  text: string;
+  done: boolean;
 };
 
 type AiLogItem = {
@@ -66,6 +82,7 @@ type PageId =
   | 'ideas'
   | 'org'
   | 'planner'
+  | 'pomodoro'
   | 'ai'
   | 'settings';
 
@@ -74,6 +91,22 @@ const QUICK_PROMPTS = [
   'Buatkan jadwal belajar singkat hari ini berdasarkan daftar tugas di atas.',
   'Apa satu tugas paling penting yang sebaiknya saya selesaikan duluan?',
 ];
+
+const PRIORITY_WEIGHT: Record<'low' | 'medium' | 'high', number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+function toDatetimeLocalValue(iso: string | null) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
 
 export default function HomePage() {
   const [user, setUser] = useState<User | null>(null);
@@ -101,14 +134,31 @@ export default function HomePage() {
   const [taskTitle, setTaskTitle] = useState('');
   const [taskNotes, setTaskNotes] = useState('');
   const [taskPriority, setTaskPriority] = useState<'low' | 'medium' | 'high'>('medium');
+  const [taskDueDate, setTaskDueDate] = useState('');
   const [taskFilter, setTaskFilter] = useState<'all' | 'todo' | 'done'>('all');
+  const [taskSort, setTaskSort] = useState<'newest' | 'deadline' | 'priority'>('newest');
+  const [taskSearch, setTaskSearch] = useState('');
   const [tasksLoading, setTasksLoading] = useState(false);
   const [taskSaving, setTaskSaving] = useState(false);
+
+  // State Sub-Tugas (disimpan di localStorage agar tidak perlu ubah skema Supabase)
+  const [subtasksMap, setSubtasksMap] = useState<Record<string, SubtaskItem[]>>({});
+  const [openSubtaskTaskId, setOpenSubtaskTaskId] = useState<string | null>(null);
+  const [newSubtaskText, setNewSubtaskText] = useState('');
+
+  // State untuk Edit Tugas inline
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editPriority, setEditPriority] = useState<'low' | 'medium' | 'high'>('medium');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
 
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiAsking, setAiAsking] = useState(false);
   const [aiLogs, setAiLogs] = useState<AiLogItem[]>([]);
   const [aiLogsLoading, setAiLogsLoading] = useState(false);
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
   // State untuk Upload File Tugas (PDF, DOCX, TXT, dll) & Riset Google
   const [aiFileName, setAiFileName] = useState('');
@@ -125,6 +175,57 @@ export default function HomePage() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Muat sub-tugas dari localStorage saat daftar tugas berubah
+  useEffect(() => {
+    if (typeof window === 'undefined' || tasks.length === 0) return;
+    const loaded: Record<string, SubtaskItem[]> = {};
+    for (const t of tasks) {
+      const raw = localStorage.getItem(`task_subtasks_${t.id}`);
+      if (raw) {
+        try {
+          loaded[t.id] = JSON.parse(raw) as SubtaskItem[];
+        } catch {
+          loaded[t.id] = [];
+        }
+      }
+    }
+    setSubtasksMap(loaded);
+  }, [tasks]);
+
+  function saveSubtasks(taskId: string, list: SubtaskItem[]) {
+    setSubtasksMap((prev) => ({ ...prev, [taskId]: list }));
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(`task_subtasks_${taskId}`, JSON.stringify(list));
+    }
+  }
+
+  function handleAddSubtask(taskId: string) {
+    const clean = newSubtaskText.trim();
+    if (!clean) return;
+    const current = subtasksMap[taskId] ?? [];
+    saveSubtasks(taskId, [
+      ...current,
+      { id: `${Date.now()}`, text: clean, done: false },
+    ]);
+    setNewSubtaskText('');
+  }
+
+  function handleToggleSubtask(taskId: string, subId: string) {
+    const current = subtasksMap[taskId] ?? [];
+    saveSubtasks(
+      taskId,
+      current.map((s) => (s.id === subId ? { ...s, done: !s.done } : s))
+    );
+  }
+
+  function handleDeleteSubtask(taskId: string, subId: string) {
+    const current = subtasksMap[taskId] ?? [];
+    saveSubtasks(
+      taskId,
+      current.filter((s) => s.id !== subId)
+    );
+  }
 
   const loadWorkspaces = useCallback(async (userId: string) => {
     setWsLoading(true);
@@ -161,7 +262,7 @@ export default function HomePage() {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase
         .from('tasks')
-        .select('id, workspace_id, title, notes, status, priority, created_at')
+        .select('id, workspace_id, title, notes, status, priority, due_date, created_at')
         .eq('workspace_id', workspaceId)
         .order('created_at', { ascending: false });
 
@@ -404,13 +505,15 @@ export default function HomePage() {
     setErrorMsg(null);
     setMessage(null);
 
+    const dueIso = taskDueDate ? new Date(taskDueDate).toISOString() : null;
+
     const parsed = taskSchema.safeParse({
       workspace_id: selectedWorkspaceId,
       title: taskTitle,
       notes: taskNotes,
       status: 'todo',
       priority: taskPriority,
-      due_date: null,
+      due_date: dueIso,
     });
     if (!parsed.success) {
       setErrorMsg(parsed.error.issues[0]?.message ?? 'Input tugas tidak valid.');
@@ -431,7 +534,7 @@ export default function HomePage() {
           priority: parsed.data.priority,
           due_date: parsed.data.due_date,
         })
-        .select('id, workspace_id, title, notes, status, priority, created_at')
+        .select('id, workspace_id, title, notes, status, priority, due_date, created_at')
         .single();
 
       if (error) throw error;
@@ -439,11 +542,60 @@ export default function HomePage() {
       setTaskTitle('');
       setTaskNotes('');
       setTaskPriority('medium');
+      setTaskDueDate('');
       setMessage(`Tugas "${data.title}" ditambahkan.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menambahkan tugas.');
     } finally {
       setTaskSaving(false);
+    }
+  }
+
+  function startEditTask(task: TaskItem) {
+    setEditingTaskId(task.id);
+    setEditTitle(task.title);
+    setEditNotes(task.notes ?? '');
+    setEditPriority(task.priority);
+    setEditDueDate(toDatetimeLocalValue(task.due_date));
+  }
+
+  async function handleSaveEditTask(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!editingTaskId || !editTitle.trim()) return;
+    setErrorMsg(null);
+    setEditSaving(true);
+    try {
+      const dueIso = editDueDate ? new Date(editDueDate).toISOString() : null;
+      const supabase = getSupabaseBrowserClient();
+      const { error } = await supabase
+        .from('tasks')
+        .update({
+          title: editTitle.trim(),
+          notes: editNotes.trim(),
+          priority: editPriority,
+          due_date: dueIso,
+        })
+        .eq('id', editingTaskId);
+      if (error) throw error;
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === editingTaskId
+            ? {
+                ...item,
+                title: editTitle.trim(),
+                notes: editNotes.trim(),
+                priority: editPriority,
+                due_date: dueIso,
+              }
+            : item
+        )
+      );
+      setEditingTaskId(null);
+      setMessage('Tugas berhasil diperbarui.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan perubahan tugas.');
+    } finally {
+      setEditSaving(false);
     }
   }
 
@@ -481,7 +633,7 @@ export default function HomePage() {
           priority: parsed.data.priority,
           due_date: parsed.data.due_date,
         })
-        .select('id, workspace_id, title, notes, status, priority, created_at')
+        .select('id, workspace_id, title, notes, status, priority, due_date, created_at')
         .single();
 
       if (error) throw error;
@@ -519,6 +671,9 @@ export default function HomePage() {
       const { error } = await supabase.from('tasks').delete().eq('id', task.id);
       if (error) throw error;
       setTasks((prev) => prev.filter((item) => item.id !== task.id));
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(`task_subtasks_${task.id}`);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus tugas.');
     }
@@ -527,10 +682,25 @@ export default function HomePage() {
   async function handleRemindTask(task: TaskItem) {
     setErrorMsg(null);
     try {
-      const msg = await scheduleTaskReminder(task.title, task.notes, 5);
+      const msg = await scheduleTaskReminder(
+        task.title,
+        task.notes,
+        task.due_date,
+        5
+      );
       setMessage(msg);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat pengingat.');
+    }
+  }
+
+  async function handleCopyAiResponse(log: AiLogItem) {
+    try {
+      await navigator.clipboard.writeText(log.response);
+      setCopiedLogId(log.id);
+      setTimeout(() => setCopiedLogId((prev) => (prev === log.id ? null : prev)), 2000);
+    } catch {
+      setErrorMsg('Gagal menyalin teks jawaban.');
     }
   }
 
@@ -586,11 +756,10 @@ export default function HomePage() {
     }
   }
 
-  async function handleAskAi(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  async function sendPromptToAi(customPrompt: string) {
     if (!user || !selectedWorkspaceId) return;
     const cleanPrompt =
-      aiPrompt.trim() || (aiFileContent ? 'Analisis dan rangkum file ini.' : '');
+      customPrompt.trim() || (aiFileContent ? 'Analisis dan rangkum file ini.' : '');
     if (!cleanPrompt && !aiFileContent) return;
 
     setErrorMsg(null);
@@ -658,6 +827,17 @@ export default function HomePage() {
     } finally {
       setAiAsking(false);
     }
+  }
+
+  async function handleAskAi(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    await sendPromptToAi(aiPrompt);
+  }
+
+  function handleDailyBriefing() {
+    const activeCount = tasks.filter((t) => t.status !== 'done').length;
+    const prompt = `Buatkan Briefing Hari Ini yang singkat, jelas, dan memotivasi berdasarkan data saya: ${activeCount} tugas Planner aktif, ${academicDone}/${academicTotal} tugas kuliah selesai, dan rata-rata progres proyek organisasi ${orgAvgProgress}%. Sarankan 3 fokus utama hari ini.`;
+    sendPromptToAi(prompt);
   }
 
   if (loading) {
@@ -786,11 +966,34 @@ export default function HomePage() {
   const todoCombined = totalCombined - doneCombined;
   const progressPct = totalCombined ? Math.round((doneCombined / totalCombined) * 100) : 0;
 
-  const filteredTasks = tasks.filter((t) => {
-    if (taskFilter === 'todo') return t.status !== 'done';
-    if (taskFilter === 'done') return t.status === 'done';
-    return true;
-  });
+  const searchQuery = taskSearch.trim().toLowerCase();
+  const filteredTasks = tasks
+    .filter((t) => {
+      const matchFilter =
+        taskFilter === 'todo'
+          ? t.status !== 'done'
+          : taskFilter === 'done'
+          ? t.status === 'done'
+          : true;
+      const matchSearch =
+        !searchQuery ||
+        t.title.toLowerCase().includes(searchQuery) ||
+        (t.notes ?? '').toLowerCase().includes(searchQuery);
+      return matchFilter && matchSearch;
+    })
+    .sort((a, b) => {
+      if (taskSort === 'priority') {
+        return PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
+      }
+      if (taskSort === 'deadline') {
+        if (!a.due_date && !b.due_date) return 0;
+        if (!a.due_date) return 1;
+        if (!b.due_date) return -1;
+        return new Date(a.due_date).getTime() - new Date(b.due_date).getTime();
+      }
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+
   const firstPriorityTask =
     tasks.find((t) => t.status !== 'done' && t.priority === 'high') ??
     tasks.find((t) => t.status !== 'done');
@@ -802,9 +1005,22 @@ export default function HomePage() {
     { id: 'ideas', label: 'Idea Workspace', Icon: Lightbulb },
     { id: 'org', label: 'Organization Hub', Icon: Users },
     { id: 'planner', label: 'Daily Planner', Icon: ListTodo },
+    { id: 'pomodoro', label: 'Focus Timer', Icon: Timer },
     { id: 'ai', label: 'AI Assistant', Icon: Sparkles },
     { id: 'settings', label: 'Pengaturan', Icon: Settings },
   ];
+
+  const pageTitles: Record<PageId, string> = {
+    dashboard: 'Ringkasan Produktivitas',
+    academic: 'Academic Center',
+    files: 'Knowledge & Files',
+    ideas: 'Idea Workspace',
+    org: 'Organization Hub',
+    planner: 'Daily Planner & Daftar Tugas',
+    pomodoro: 'Pomodoro Focus Timer',
+    ai: 'Asisten AI (Gemini 3.5 Flash Lite)',
+    settings: 'Pengaturan & Integrasi',
+  };
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
@@ -1023,21 +1239,7 @@ export default function HomePage() {
                 {activeWorkspace ? activeWorkspace.name : 'Personal AI Hub'}
               </div>
               <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                {page === 'dashboard'
-                  ? 'Ringkasan Produktivitas'
-                  : page === 'academic'
-                  ? 'Academic Center'
-                  : page === 'files'
-                  ? 'Knowledge & Files'
-                  : page === 'ideas'
-                  ? 'Idea Workspace'
-                  : page === 'org'
-                  ? 'Organization Hub'
-                  : page === 'planner'
-                  ? 'Daily Planner & Daftar Tugas'
-                  : page === 'settings'
-                  ? 'Pengaturan & Integrasi'
-                  : 'Asisten AI (Gemini 3.5 Flash Lite)'}
+                {pageTitles[page]}
               </div>
             </div>
           </div>
@@ -1097,7 +1299,9 @@ export default function HomePage() {
             </div>
           )}
 
-          {page === 'academic' ? (
+          {page === 'pomodoro' ? (
+            <PomodoroTimer tasks={tasks} />
+          ) : page === 'academic' ? (
             <AcademicCenter />
           ) : page === 'files' ? (
             <KnowledgeFiles />
@@ -1106,7 +1310,10 @@ export default function HomePage() {
           ) : page === 'org' ? (
             <OrganizationHub />
           ) : page === 'settings' ? (
-            <SettingsHub />
+            <div className="space-y-5">
+              <SettingsHub />
+              <DataBackupCard />
+            </div>
           ) : !activeWorkspace ? (
             <div
               className="rounded-2xl p-10 text-center space-y-3"
@@ -1151,14 +1358,24 @@ export default function HomePage() {
                       : 'Gunakan waktu luangmu untuk menambah tugas baru atau berdiskusi dengan AI.'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPage('ai')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer shrink-0"
-                  style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
-                >
-                  <Sparkles className="w-4 h-4" /> Tanya AI →
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPage('pomodoro')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer shrink-0"
+                    style={{ background: 'rgba(255,255,255,0.12)', color: '#fff' }}
+                  >
+                    <Timer className="w-4 h-4" /> Fokus Sekarang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPage('ai')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer shrink-0"
+                    style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
+                  >
+                    <Sparkles className="w-4 h-4" /> Tanya AI →
+                  </button>
+                </div>
               </section>
 
               {/* Kartu Statistik Gabungan */}
@@ -1249,6 +1466,18 @@ export default function HomePage() {
                   <option value="medium">Prioritas Sedang</option>
                   <option value="high">Prioritas Tinggi</option>
                 </select>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold" style={{ color: 'var(--text-muted)' }}>
+                    Tenggat Waktu (opsional)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={taskDueDate}
+                    onChange={(e) => setTaskDueDate(e.target.value)}
+                    className="w-full rounded-xl px-3 py-2 text-xs outline-none"
+                    style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+                  />
+                </div>
                 <textarea
                   rows={3}
                   value={taskNotes}
@@ -1299,84 +1528,304 @@ export default function HomePage() {
                   </div>
                 </div>
 
+                {/* Kolom Pencarian & Dropdown Urutkan */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
+                    <input
+                      type="text"
+                      value={taskSearch}
+                      onChange={(e) => setTaskSearch(e.target.value)}
+                      placeholder="Cari judul atau catatan tugas..."
+                      className="w-full rounded-xl pl-9 pr-3 py-2 text-xs outline-none"
+                      style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+                    />
+                  </div>
+                  <select
+                    value={taskSort}
+                    onChange={(e) =>
+                      setTaskSort(e.target.value as 'newest' | 'deadline' | 'priority')
+                    }
+                    className="rounded-xl px-3 py-2 text-xs font-semibold outline-none shrink-0"
+                    style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+                  >
+                    <option value="newest">Urut: Terbaru</option>
+                    <option value="deadline">Urut: Deadline Terdekat</option>
+                    <option value="priority">Urut: Prioritas Tertinggi</option>
+                  </select>
+                </div>
+
                 {tasksLoading ? (
                   <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Memuat tugas...</p>
                 ) : filteredTasks.length === 0 ? (
                   <p className="text-xs text-center py-8" style={{ color: 'var(--text-muted)' }}>
-                    Belum ada tugas pada filter ini.
+                    Belum ada tugas pada filter/pencarian ini.
                   </p>
                 ) : (
                   <ul className="space-y-2.5">
-                    {filteredTasks.map((t) => (
-                      <li
-                        key={t.id}
-                        className="rounded-xl p-4 space-y-2"
-                        style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div
-                              className={`text-sm font-bold ${
-                                t.status === 'done' ? 'line-through opacity-55' : ''
-                              }`}
-                            >
-                              {t.title}
+                    {filteredTasks.map((t) => {
+                      const isOverdue =
+                        t.status !== 'done' &&
+                        Boolean(t.due_date) &&
+                        new Date(t.due_date as string).getTime() < Date.now();
+                      const formattedDue = t.due_date
+                        ? new Date(t.due_date).toLocaleString('id-ID', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : null;
+                      const taskSubtasks = subtasksMap[t.id] ?? [];
+                      const doneSubCount = taskSubtasks.filter((s) => s.done).length;
+                      const isSubOpen = openSubtaskTaskId === t.id;
+
+                      if (editingTaskId === t.id) {
+                        return (
+                          <li
+                            key={t.id}
+                            className="rounded-xl p-4"
+                            style={{ background: 'var(--surface-2)', border: '1px solid var(--accent)' }}
+                          >
+                            <form onSubmit={handleSaveEditTask} className="space-y-2.5">
+                              <input
+                                type="text"
+                                required
+                                value={editTitle}
+                                onChange={(e) => setEditTitle(e.target.value)}
+                                className="w-full rounded-lg px-3 py-1.5 text-xs font-semibold outline-none"
+                                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                              />
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <select
+                                  value={editPriority}
+                                  onChange={(e) =>
+                                    setEditPriority(e.target.value as 'low' | 'medium' | 'high')
+                                  }
+                                  className="rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                                >
+                                  <option value="low">Prioritas Rendah</option>
+                                  <option value="medium">Prioritas Sedang</option>
+                                  <option value="high">Prioritas Tinggi</option>
+                                </select>
+                                <input
+                                  type="datetime-local"
+                                  value={editDueDate}
+                                  onChange={(e) => setEditDueDate(e.target.value)}
+                                  className="rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                                />
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={editNotes}
+                                onChange={(e) => setEditNotes(e.target.value)}
+                                placeholder="Catatan..."
+                                className="w-full rounded-lg px-3 py-1.5 text-xs outline-none"
+                                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                              />
+                              <div className="flex gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={editSaving}
+                                  className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                                  style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
+                                >
+                                  {editSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTaskId(null)}
+                                  className="px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                                  style={{ background: 'var(--surface)', color: 'var(--text-muted)' }}
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            </form>
+                          </li>
+                        );
+                      }
+
+                      return (
+                        <li
+                          key={t.id}
+                          className="rounded-xl p-4 space-y-2.5"
+                          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1">
+                              <div
+                                className={`text-sm font-bold ${
+                                  t.status === 'done' ? 'line-through opacity-55' : ''
+                                }`}
+                              >
+                                {t.title}
+                              </div>
+                              {t.notes && (
+                                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                  {t.notes}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap gap-1.5">
+                                {formattedDue && (
+                                  <span
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full"
+                                    style={
+                                      isOverdue
+                                        ? { background: 'var(--danger-bg)', color: 'var(--danger)' }
+                                        : { background: 'var(--info-bg)', color: 'var(--info)' }
+                                    }
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                    {isOverdue ? `Terlambat: ${formattedDue}` : `Deadline: ${formattedDue}`}
+                                  </span>
+                                )}
+                                {taskSubtasks.length > 0 && (
+                                  <span
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full"
+                                    style={{ background: 'var(--surface)', color: 'var(--text-muted)' }}
+                                  >
+                                    <CheckSquare className="w-3 h-3" />
+                                    {doneSubCount}/{taskSubtasks.length} langkah
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            {t.notes && (
-                              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                {t.notes}
-                              </p>
-                            )}
+                            <span
+                              className="text-[11px] font-bold px-2.5 py-0.5 rounded-full capitalize shrink-0"
+                              style={
+                                t.priority === 'high'
+                                  ? { background: 'var(--danger-bg)', color: 'var(--danger)' }
+                                  : t.priority === 'medium'
+                                  ? { background: 'var(--warn-bg)', color: 'var(--warn)' }
+                                  : { background: 'var(--info-bg)', color: 'var(--info)' }
+                              }
+                            >
+                              {t.priority}
+                            </span>
                           </div>
-                          <span
-                            className="text-[11px] font-bold px-2.5 py-0.5 rounded-full capitalize shrink-0"
-                            style={
-                              t.priority === 'high'
-                                ? { background: 'var(--danger-bg)', color: 'var(--danger)' }
-                                : t.priority === 'medium'
-                                ? { background: 'var(--warn-bg)', color: 'var(--warn)' }
-                                : { background: 'var(--info-bg)', color: 'var(--info)' }
-                            }
-                          >
-                            {t.priority}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTaskStatus(t)}
-                            className="text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
-                            style={{ background: 'var(--ok-bg)', color: 'var(--ok)' }}
-                          >
-                            {t.status === 'done' ? 'Tandai Belum' : 'Tandai Selesai'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemindTask(t)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
-                            style={{ background: 'var(--info-bg)', color: 'var(--info)' }}
-                          >
-                            <Bell className="w-3 h-3" /> Ingatkan
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openInGoogleCalendar(t.title, t.notes)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
-                            style={{ background: 'var(--warn-bg)', color: 'var(--warn)' }}
-                          >
-                            <CalendarPlus className="w-3 h-3" /> Kalender
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTask(t)}
-                            className="text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
-                            style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
-                          >
-                            Hapus
-                          </button>
-                        </div>
-                      </li>
-                    ))}
+
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTaskStatus(t)}
+                              className="text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--ok-bg)', color: 'var(--ok)' }}
+                            >
+                              {t.status === 'done' ? 'Tandai Belum' : 'Tandai Selesai'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenSubtaskTaskId(isSubOpen ? null : t.id)
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--surface)', color: 'var(--text)' }}
+                            >
+                              <CheckSquare className="w-3 h-3" />
+                              Checklist
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditTask(t)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--surface)', color: 'var(--text)' }}
+                            >
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemindTask(t)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--info-bg)', color: 'var(--info)' }}
+                            >
+                              <Bell className="w-3 h-3" /> Ingatkan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openInGoogleCalendar(t.title, t.notes, t.due_date)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--warn-bg)', color: 'var(--warn)' }}
+                            >
+                              <CalendarPlus className="w-3 h-3" /> Kalender
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTask(t)}
+                              className="text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
+                            >
+                              Hapus
+                            </button>
+                          </div>
+
+                          {/* Panel Sub-Tugas (Checklist Kecil) */}
+                          {isSubOpen && (
+                            <div
+                              className="pt-2.5 space-y-2"
+                              style={{ borderTop: '1px solid var(--border)' }}
+                            >
+                              {taskSubtasks.map((s) => (
+                                <div
+                                  key={s.id}
+                                  className="flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={s.done}
+                                      onChange={() => handleToggleSubtask(t.id, s.id)}
+                                      className="rounded cursor-pointer"
+                                    />
+                                    <span
+                                      className={`truncate ${
+                                        s.done ? 'line-through opacity-55' : ''
+                                      }`}
+                                    >
+                                      {s.text}
+                                    </span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSubtask(t.id, s.id)}
+                                    className="p-1 opacity-60 hover:opacity-100 cursor-pointer"
+                                    aria-label="Hapus langkah"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                              <div className="flex gap-1.5">
+                                <input
+                                  type="text"
+                                  value={newSubtaskText}
+                                  onChange={(e) => setNewSubtaskText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleAddSubtask(t.id);
+                                    }
+                                  }}
+                                  placeholder="Tambah langkah kecil..."
+                                  className="flex-1 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddSubtask(t.id)}
+                                  className="px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                                  style={{ background: 'var(--sidebar-bg)', color: 'var(--accent)' }}
+                                >
+                                  + Tambah
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -1389,12 +1838,25 @@ export default function HomePage() {
                 className="lg:col-span-2 rounded-2xl p-5 space-y-4 h-fit"
                 style={{ background: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow)' }}
               >
-                <div>
-                  <h3 className="text-sm font-extrabold">Asisten AI</h3>
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    AI membaca daftar tugas, file lampiran (PDF/DOCX/teks), serta riset Google jika diaktifkan.
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold">Asisten AI</h3>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      AI membaca daftar tugas, file lampiran (PDF/DOCX/teks), serta riset Google jika diaktifkan.
+                    </p>
+                  </div>
                 </div>
+
+                {/* Tombol Briefing Hari Ini */}
+                <button
+                  type="button"
+                  disabled={aiAsking}
+                  onClick={handleDailyBriefing}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  style={{ background: 'var(--sidebar-bg)', color: 'var(--accent)' }}
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> Briefing Hari Ini
+                </button>
 
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold" style={{ color: 'var(--text-muted)' }}>
@@ -1516,14 +1978,32 @@ export default function HomePage() {
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="text-xs font-extrabold">Kamu: {log.prompt}</div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteAiLog(log)}
-                            className="text-[11px] font-bold px-2 py-0.5 rounded-lg shrink-0 cursor-pointer"
-                            style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
-                          >
-                            Hapus
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyAiResponse(log)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--info-bg)', color: 'var(--info)' }}
+                            >
+                              {copiedLogId === log.id ? (
+                                <>
+                                  <Check className="w-3 h-3" /> Tersalin
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" /> Salin
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAiLog(log)}
+                              className="text-[11px] font-bold px-2 py-0.5 rounded-lg cursor-pointer"
+                              style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
+                            >
+                              Hapus
+                            </button>
+                          </div>
                         </div>
                         <div
                           className="text-xs whitespace-pre-line leading-relaxed pt-2"
@@ -1612,7 +2092,7 @@ export default function HomePage() {
           onClick={() => setMobileMenuOpen(true)}
           className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer transition"
           style={{
-            color: ['files', 'ideas', 'org', 'settings'].includes(page)
+            color: ['files', 'ideas', 'org', 'pomodoro', 'settings'].includes(page)
               ? 'var(--accent)'
               : 'rgba(255,255,255,0.7)',
           }}
