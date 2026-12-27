@@ -15,16 +15,97 @@ type RequestBody = {
   fileName?: string;
   fileContent?: string;
   useSearch?: boolean;
+  googleToken?: string;
 };
 
-const GEMINI_FALLBACK_LIST = [
-  'gemini-3.5-flash-lite',
-];
+const GEMINI_FALLBACK_LIST = ['gemini-3.5-flash-lite'];
 
 const GROQ_FALLBACK_LIST = [
   'llama-3.3-70b-versatile',
   'llama-3.1-8b-instant',
 ];
+
+// Ambil 5 email terbaru dari Gmail API
+async function fetchGmailSummary(accessToken: string): Promise<string> {
+  try {
+    const listRes = await fetch(
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!listRes.ok) {
+      const errText = await listRes.text().catch(() => '');
+      return `Gagal mengakses Gmail (Status ${listRes.status}): ${errText}`;
+    }
+    const listData = await listRes.json();
+    const messages: Array<{ id: string }> = listData.messages ?? [];
+    if (messages.length === 0) return 'Tidak ada email terbaru.';
+
+    const details = await Promise.all(
+      messages.map(async (m, idx) => {
+        const msgRes = await fetch(
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (!msgRes.ok) return null;
+        const msgData = await msgRes.json();
+        const headers: Array<{ name: string; value: string }> =
+          msgData.payload?.headers ?? [];
+        const getHeader = (name: string) =>
+          headers.find((h) => h.name.toLowerCase() === name.toLowerCase())
+            ?.value ?? '-';
+        const snippet = (msgData.snippet ?? '').slice(0, 140);
+        return `${idx + 1}. [${getHeader('Date')}] Dari: ${getHeader(
+          'From'
+        )} | Subjek: ${getHeader('Subject')}\n   Cuplikan: ${snippet}`;
+      })
+    );
+
+    const valid = details.filter(Boolean);
+    return valid.length > 0 ? valid.join('\n') : 'Tidak ada email yang terbaca.';
+  } catch {
+    return 'Gagal mengambil data Gmail (timeout atau gangguan koneksi).';
+  }
+}
+
+// Ambil 5 file terbaru dari Google Drive API
+async function fetchDriveSummary(accessToken: string): Promise<string> {
+  try {
+    const url =
+      'https://www.googleapis.com/drive/v3/files?pageSize=5&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,modifiedTime)&q=trashed=false';
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return `Gagal mengakses Drive (Status ${res.status}): ${errText}`;
+    }
+    const data = await res.json();
+    const files: Array<{
+      name: string;
+      mimeType: string;
+      modifiedTime?: string;
+    }> = data.files ?? [];
+    if (files.length === 0) return 'Tidak ada file di Google Drive.';
+
+    return files
+      .map(
+        (f, idx) =>
+          `${idx + 1}. ${f.name} (Tipe: ${f.mimeType}, Diubah: ${
+            f.modifiedTime ? f.modifiedTime.slice(0, 10) : '-'
+          })`
+      )
+      .join('\n');
+  } catch {
+    return 'Gagal mengambil data Google Drive (timeout atau gangguan koneksi).';
+  }
+}
 
 async function callGroqModel({
   apiKey,
@@ -154,6 +235,7 @@ export async function POST(request: Request) {
     const fileName = body.fileName?.trim() ?? '';
     const fileContent = body.fileContent?.trim() ?? '';
     const useSearch = Boolean(body.useSearch);
+    const googleToken = body.googleToken?.trim() ?? '';
 
     if (!prompt && !fileContent) {
       return NextResponse.json(
@@ -179,11 +261,20 @@ export async function POST(request: Request) {
       ? `\n\nLAMPIRAN FILE (${fileName || 'Dokumen'}):\n${fileContent.slice(0, 12000)}`
       : '';
 
+    let googleSection = '';
+    if (googleToken) {
+      const [gmailSummary, driveSummary] = await Promise.all([
+        fetchGmailSummary(googleToken),
+        fetchDriveSummary(googleToken),
+      ]);
+      googleSection = `\n\nRIWAYAT GMAIL TERBARU:\n${gmailSummary}\n\nFILE GOOGLE DRIVE TERBARU:\n${driveSummary}`;
+    }
+
     const fullPrompt = [
       `Kamu adalah asisten produktivitas pribadi di aplikasi "Personal AI Hub".`,
       `Jawab dalam bahasa Indonesia yang jelas, terstruktur, dan langsung ke inti.`,
       `Workspace aktif: ${workspaceName}`,
-      `Daftar tugas pengguna:\n${taskSummary}${fileSection}`,
+      `Daftar tugas pengguna:\n${taskSummary}${fileSection}${googleSection}`,
       `\nPertanyaan pengguna:\n${prompt || 'Analisis dan rangkum lampiran file di atas.'}`,
     ].join('\n');
 
