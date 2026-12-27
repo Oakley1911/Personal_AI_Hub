@@ -16,9 +16,9 @@ type RequestBody = {
 };
 
 const MODEL_FALLBACK_LIST = [
-  'gemini-3.8-flash',
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-3.8-flash',
 ];
 
 async function callGeminiModel({
@@ -49,14 +49,34 @@ async function callGeminiModel({
     payload.tools = [{ google_search: {} }];
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000), // batal otomatis jika lebih dari 10 detik
+    });
 
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === 'TimeoutError' || err.name === 'AbortError');
+    return {
+      ok: false,
+      status: isTimeout ? 408 : 500,
+      data: {
+        error: {
+          message: isTimeout
+            ? `Model ${model} timeout (lebih dari 10 detik).`
+            : err instanceof Error
+            ? err.message
+            : 'Gagal menghubungi API.',
+        },
+      },
+    };
+  }
 }
 
 export async function POST(request: Request) {
@@ -112,7 +132,6 @@ export async function POST(request: Request) {
     let lastError = 'Gagal menghubungi layanan AI.';
 
     for (const model of MODEL_FALLBACK_LIST) {
-      // 1. Coba sesuai pengaturan useSearch dari pengguna
       const attempt = await callGeminiModel({
         apiKey,
         model,
@@ -134,8 +153,13 @@ export async function POST(request: Request) {
         attempt.data?.error?.message ||
         `Error ${attempt.status} pada model ${model}`;
 
-      // 2. Jika useSearch aktif dan gagal karena kuota/fitur, coba ulang tanpa search di model yang sama
-      if (useSearch && (attempt.status === 429 || attempt.status === 400 || attempt.status === 503)) {
+      if (
+        useSearch &&
+        (attempt.status === 429 ||
+          attempt.status === 400 ||
+          attempt.status === 503 ||
+          attempt.status === 408)
+      ) {
         const retryWithoutSearch = await callGeminiModel({
           apiKey,
           model,
