@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
+  Bell,
+  CalendarPlus,
   FileText,
   FolderOpen,
   Globe,
@@ -24,6 +26,7 @@ import {
 } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { taskSchema, workspaceSchema } from '@/lib/validation';
+import { scheduleTaskReminder, openInGoogleCalendar } from '@/lib/nativeActions';
 import AcademicCenter from '@/components/AcademicCenter';
 import AnimatedProgressCard from '@/components/AnimatedProgressCard';
 import IdeaWorkspace from '@/components/IdeaWorkspace';
@@ -518,6 +521,16 @@ export default function HomePage() {
       setTasks((prev) => prev.filter((item) => item.id !== task.id));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus tugas.');
+    }
+  }
+
+  async function handleRemindTask(task: TaskItem) {
+    setErrorMsg(null);
+    try {
+      const msg = await scheduleTaskReminder(task.title, task.notes, 5);
+      setMessage(msg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat pengingat.');
     }
   }
 
@@ -1328,7 +1341,7 @@ export default function HomePage() {
                             {t.priority}
                           </span>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
                             onClick={() => handleToggleTaskStatus(t)}
@@ -1336,6 +1349,22 @@ export default function HomePage() {
                             style={{ background: 'var(--ok-bg)', color: 'var(--ok)' }}
                           >
                             {t.status === 'done' ? 'Tandai Belum' : 'Tandai Selesai'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemindTask(t)}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                            style={{ background: 'var(--info-bg)', color: 'var(--info)' }}
+                          >
+                            <Bell className="w-3 h-3" /> Ingatkan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openInGoogleCalendar(t.title, t.notes)}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                            style={{ background: 'var(--warn-bg)', color: 'var(--warn)' }}
+                          >
+                            <CalendarPlus className="w-3 h-3" /> Kalender
                           </button>
                           <button
                             type="button"
