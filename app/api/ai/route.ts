@@ -16,9 +16,9 @@ type RequestBody = {
 };
 
 const MODEL_FALLBACK_LIST = [
+  'gemini-3.8-flash',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
 ];
 
 async function callGeminiModel({
