@@ -2,9 +2,30 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
+import {
+  FileText,
+  FolderOpen,
+  Globe,
+  GraduationCap,
+  LayoutDashboard,
+  Lightbulb,
+  ListTodo,
+  Menu,
+  Moon,
+  MoreHorizontal,
+  Paperclip,
+  Plus,
+  Settings,
+  Sparkles,
+  Sun,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { taskSchema, workspaceSchema } from '@/lib/validation';
 import AcademicCenter from '@/components/AcademicCenter';
+import AnimatedProgressCard from '@/components/AnimatedProgressCard';
 import IdeaWorkspace from '@/components/IdeaWorkspace';
 import KnowledgeFiles from '@/components/KnowledgeFiles';
 import OrganizationHub from '@/components/OrganizationHub';
@@ -86,6 +107,18 @@ export default function HomePage() {
   const [aiLogs, setAiLogs] = useState<AiLogItem[]>([]);
   const [aiLogsLoading, setAiLogsLoading] = useState(false);
 
+  // State untuk Upload File Tugas (PDF, DOCX, TXT, dll) & Riset Google
+  const [aiFileName, setAiFileName] = useState('');
+  const [aiFileContent, setAiFileContent] = useState('');
+  const [aiUseSearch, setAiUseSearch] = useState(false);
+
+  // State ringkasan gabungan dari Academic Center & Organization Hub
+  const [academicTotal, setAcademicTotal] = useState(0);
+  const [academicDone, setAcademicDone] = useState(0);
+  const [orgProjectCount, setOrgProjectCount] = useState(0);
+  const [orgProjectDone, setOrgProjectDone] = useState(0);
+  const [orgAvgProgress, setOrgAvgProgress] = useState(0);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
@@ -165,6 +198,52 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadDashboardSummary = useCallback(async (userId: string) => {
+    try {
+      const supabase = getSupabaseBrowserClient();
+
+      // 1. Ambil tugas kuliah dari academic_items
+      const { data: academicData } = await supabase
+        .from('academic_items')
+        .select('id, status')
+        .eq('user_id', userId)
+        .eq('category', 'assignment');
+
+      const assignments = academicData ?? [];
+      setAcademicTotal(assignments.length);
+      setAcademicDone(assignments.filter((a) => a.status === 'done').length);
+
+      // 2. Ambil proyek organisasi dari org_items
+      const { data: orgData } = await supabase
+        .from('org_items')
+        .select('id, role_or_pic, status')
+        .eq('user_id', userId);
+
+      const projects = (orgData ?? []).filter((row) =>
+        row.role_or_pic?.startsWith('project:')
+      );
+      setOrgProjectCount(projects.length);
+
+      if (projects.length === 0) {
+        setOrgProjectDone(0);
+        setOrgAvgProgress(0);
+      } else {
+        let sumPct = 0;
+        let doneProj = 0;
+        for (const p of projects) {
+          const val = Number(p.role_or_pic.slice(8));
+          const pct = Number.isFinite(val) ? Math.min(100, Math.max(0, val)) : 0;
+          sumPct += pct;
+          if (pct >= 100 || p.status === 'done') doneProj += 1;
+        }
+        setOrgProjectDone(doneProj);
+        setOrgAvgProgress(Math.round(sumPct / projects.length));
+      }
+    } catch {
+      // Abaikan error ringkasan agar halaman utama tetap berjalan
+    }
+  }, []);
+
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
 
@@ -172,7 +251,10 @@ export default function HomePage() {
       const currentUser = data.user ?? null;
       setUser(currentUser);
       setLoading(false);
-      if (currentUser) loadWorkspaces(currentUser.id);
+      if (currentUser) {
+        loadWorkspaces(currentUser.id);
+        loadDashboardSummary(currentUser.id);
+      }
     });
 
     const {
@@ -182,16 +264,22 @@ export default function HomePage() {
       setUser(currentUser);
       if (currentUser) {
         loadWorkspaces(currentUser.id);
+        loadDashboardSummary(currentUser.id);
       } else {
         setWorkspaces([]);
         setSelectedWorkspaceId('');
         setTasks([]);
         setAiLogs([]);
+        setAcademicTotal(0);
+        setAcademicDone(0);
+        setOrgProjectCount(0);
+        setOrgProjectDone(0);
+        setOrgAvgProgress(0);
       }
     });
 
     return () => subscription.unsubscribe();
-  }, [loadWorkspaces]);
+  }, [loadWorkspaces, loadDashboardSummary]);
 
   useEffect(() => {
     if (user && selectedWorkspaceId) {
@@ -202,6 +290,13 @@ export default function HomePage() {
       setAiLogs([]);
     }
   }, [user, selectedWorkspaceId, loadTasks, loadAiLogs]);
+
+  // Refresh data Academic & Organisasi setiap kali kembali ke Dashboard
+  useEffect(() => {
+    if (user && page === 'dashboard') {
+      loadDashboardSummary(user.id);
+    }
+  }, [user, page, loadDashboardSummary]);
 
   async function handleAuthSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -443,11 +538,47 @@ export default function HomePage() {
     }
   }
 
+  // Kirim file ke /api/parse-file (mendukung .pdf, .docx, .txt, .md, .csv, .json)
+  async function handleSelectAiFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    setMessage(`Membaca file "${file.name}"...`);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const res = await fetch('/api/parse-file', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload?.error ?? 'Gagal membaca isi file.');
+
+      setAiFileName(payload.fileName);
+      setAiFileContent(payload.content);
+      if (!aiPrompt.trim()) {
+        setAiPrompt(
+          'Tolong analisis, rangkum poin penting, dan buatkan langkah pengerjaan dari file ini.'
+        );
+      }
+      setMessage(`File "${payload.fileName}" siap dianalisis oleh AI.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca file.');
+      setMessage(null);
+    } finally {
+      e.target.value = '';
+    }
+  }
+
   async function handleAskAi(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!user || !selectedWorkspaceId) return;
-    const cleanPrompt = aiPrompt.trim();
-    if (!cleanPrompt) return;
+    const cleanPrompt =
+      aiPrompt.trim() || (aiFileContent ? 'Analisis dan rangkum file ini.' : '');
+    if (!cleanPrompt && !aiFileContent) return;
 
     setErrorMsg(null);
     setMessage(null);
@@ -466,6 +597,9 @@ export default function HomePage() {
             priority: t.priority,
             notes: t.notes,
           })),
+          fileName: aiFileName,
+          fileContent: aiFileContent,
+          useSearch: aiUseSearch,
         }),
       });
 
@@ -481,7 +615,7 @@ export default function HomePage() {
         .insert({
           workspace_id: selectedWorkspaceId,
           user_id: user.id,
-          prompt: cleanPrompt,
+          prompt: aiFileName ? `[File: ${aiFileName}] ${cleanPrompt}` : cleanPrompt,
           response: replyText,
         })
         .select('id, workspace_id, prompt, response, created_at')
@@ -492,7 +626,7 @@ export default function HomePage() {
           {
             id: `local_${Date.now()}`,
             workspace_id: selectedWorkspaceId,
-            prompt: cleanPrompt,
+            prompt: aiFileName ? `[File: ${aiFileName}] ${cleanPrompt}` : cleanPrompt,
             response: replyText,
             created_at: new Date().toISOString(),
           },
@@ -503,6 +637,8 @@ export default function HomePage() {
       }
 
       setAiPrompt('');
+      setAiFileName('');
+      setAiFileContent('');
       setMessage('Jawaban AI diterima.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses AI.');
@@ -626,9 +762,17 @@ export default function HomePage() {
   }
 
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
-  const doneCount = tasks.filter((t) => t.status === 'done').length;
-  const todoCount = tasks.length - doneCount;
-  const progressPct = tasks.length ? Math.round((doneCount / tasks.length) * 100) : 0;
+
+  // Perhitungan gabungan: Daily Planner + Academic Center + Organization Hub
+  const plannerDone = tasks.filter((t) => t.status === 'done').length;
+  const plannerPct = tasks.length ? Math.round((plannerDone / tasks.length) * 100) : 0;
+  const academicPct = academicTotal ? Math.round((academicDone / academicTotal) * 100) : 0;
+
+  const totalCombined = tasks.length + academicTotal + orgProjectCount;
+  const doneCombined = plannerDone + academicDone + orgProjectDone;
+  const todoCombined = totalCombined - doneCombined;
+  const progressPct = totalCombined ? Math.round((doneCombined / totalCombined) * 100) : 0;
+
   const filteredTasks = tasks.filter((t) => {
     if (taskFilter === 'todo') return t.status !== 'done';
     if (taskFilter === 'done') return t.status === 'done';
@@ -637,6 +781,17 @@ export default function HomePage() {
   const firstPriorityTask =
     tasks.find((t) => t.status !== 'done' && t.priority === 'high') ??
     tasks.find((t) => t.status !== 'done');
+
+  const navItems: { id: PageId; label: string; Icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
+    { id: 'academic', label: 'Academic Center', Icon: GraduationCap },
+    { id: 'files', label: 'Knowledge & Files', Icon: FolderOpen },
+    { id: 'ideas', label: 'Idea Workspace', Icon: Lightbulb },
+    { id: 'org', label: 'Organization Hub', Icon: Users },
+    { id: 'planner', label: 'Daily Planner', Icon: ListTodo },
+    { id: 'ai', label: 'AI Assistant', Icon: Sparkles },
+    { id: 'settings', label: 'Pengaturan', Icon: Settings },
+  ];
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
@@ -660,10 +815,10 @@ export default function HomePage() {
           <div className="flex items-center justify-between gap-2 px-2 pt-1">
             <div className="flex items-center gap-3">
               <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center font-black text-base shrink-0"
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
                 style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
               >
-                ✦
+                <Sparkles className="w-5 h-5" />
               </div>
               <div>
                 <div className="text-sm font-extrabold text-white leading-tight">Personal AI Hub</div>
@@ -673,10 +828,10 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="md:hidden text-white text-lg font-bold px-2 py-1 rounded-lg cursor-pointer"
+              className="md:hidden text-white p-1.5 rounded-lg cursor-pointer"
               aria-label="Tutup menu"
             >
-              ×
+              <X className="w-5 h-5" />
             </button>
           </div>
 
@@ -685,27 +840,18 @@ export default function HomePage() {
             <div className="text-[10px] uppercase tracking-widest px-3 mb-2 opacity-60 font-bold">
               Workspace
             </div>
-            {[
-              { id: 'dashboard', label: 'Dashboard', icon: '⊞' },
-              { id: 'academic', label: 'Academic Center', icon: '🎓' },
-              { id: 'files', label: 'Knowledge & Files', icon: '📁' },
-              { id: 'ideas', label: 'Idea Workspace', icon: '💡' },
-              { id: 'org', label: 'Organization Hub', icon: '👥' },
-              { id: 'planner', label: 'Daily Planner', icon: '☰' },
-              { id: 'ai', label: 'AI Assistant', icon: '✦' },
-              { id: 'settings', label: 'Pengaturan', icon: '⚙️' },
-            ].map((item) => {
-              const active = page === item.id;
+            {navItems.map(({ id, label, Icon }) => {
+              const active = page === id;
               return (
                 <button
-                  key={item.id}
+                  key={id}
                   type="button"
                   onClick={() => {
-                    setPage(item.id as PageId);
+                    setPage(id);
                     setMobileMenuOpen(false);
                   }}
                   className={`w-full items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold cursor-pointer transition text-left ${
-                    item.id === 'ai' ? 'hidden md:flex' : 'flex'
+                    id === 'ai' ? 'hidden md:flex' : 'flex'
                   }`}
                   style={
                     active
@@ -713,8 +859,8 @@ export default function HomePage() {
                       : { color: 'var(--sidebar-text)', background: 'transparent' }
                   }
                 >
-                  <span>{item.icon}</span>
-                  <span>{item.label}</span>
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{label}</span>
                 </button>
               );
             })}
@@ -729,10 +875,18 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => setShowNewWsForm((v) => !v)}
-                className="text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-bold cursor-pointer"
                 style={{ color: 'var(--accent)' }}
               >
-                {showNewWsForm ? 'Tutup' : '+ Baru'}
+                {showNewWsForm ? (
+                  <>
+                    <X className="w-3.5 h-3.5" /> Tutup
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" /> Baru
+                  </>
+                )}
               </button>
             </div>
 
@@ -795,10 +949,11 @@ export default function HomePage() {
                       <button
                         type="button"
                         onClick={() => handleDeleteWorkspace(ws)}
-                        className="text-[11px] px-1.5 py-1 rounded opacity-60 hover:opacity-100 cursor-pointer"
+                        className="p-1.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
                         title="Hapus workspace"
+                        aria-label="Hapus workspace"
                       >
-                        ×
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </li>
                   );
@@ -844,11 +999,11 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden w-9 h-9 rounded-xl flex items-center justify-center text-base font-bold cursor-pointer shrink-0"
+              className="md:hidden w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer shrink-0"
               style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
               aria-label="Buka menu lainnya"
             >
-              ☰
+              <Menu className="w-4 h-4" />
             </button>
             <div className="min-w-0">
               <div className="text-sm font-extrabold truncate">
@@ -878,10 +1033,18 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
               style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
             >
-              {theme === 'light' ? '☾ Dark' : '☀ Light'}
+              {theme === 'light' ? (
+                <>
+                  <Moon className="w-3.5 h-3.5" /> Dark
+                </>
+              ) : (
+                <>
+                  <Sun className="w-3.5 h-3.5" /> Light
+                </>
+              )}
             </button>
           </div>
         </header>
@@ -897,10 +1060,10 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => setMessage(null)}
-                className="font-bold text-sm px-1 cursor-pointer"
+                className="p-0.5 cursor-pointer"
                 aria-label="Tutup pesan"
               >
-                ×
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}
@@ -913,10 +1076,10 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => setErrorMsg(null)}
-                className="font-bold text-sm px-1 cursor-pointer"
+                className="p-0.5 cursor-pointer"
                 aria-label="Tutup pesan error"
               >
-                ×
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}
@@ -938,7 +1101,7 @@ export default function HomePage() {
             >
               <h2 className="text-lg font-extrabold">Belum Ada Workspace Terpilih</h2>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Buka menu <strong>☰</strong> lalu klik <strong>+ Baru</strong> untuk membuat workspace pertama.
+                Buka menu samping lalu klik <strong>+ Baru</strong> untuk membuat workspace pertama.
               </p>
               <button
                 type="button"
@@ -946,10 +1109,10 @@ export default function HomePage() {
                   setMobileMenuOpen(true);
                   setShowNewWsForm(true);
                 }}
-                className="px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
                 style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
               >
-                + Buat Workspace Pertama
+                <Plus className="w-4 h-4" /> Buat Workspace Pertama
               </button>
             </div>
           ) : page === 'dashboard' ? (
@@ -971,27 +1134,51 @@ export default function HomePage() {
                   </h2>
                   <p className="text-xs opacity-80">
                     {firstPriorityTask
-                      ? `Prioritas: ${firstPriorityTask.priority} • ${todoCount} tugas belum selesai di workspace ini.`
+                      ? `Prioritas: ${firstPriorityTask.priority} • ${todoCombined} tugas & proyek belum selesai.`
                       : 'Gunakan waktu luangmu untuk menambah tugas baru atau berdiskusi dengan AI.'}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setPage('ai')}
-                  className="px-4 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer shrink-0"
                   style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
                 >
-                  ✦ Tanya AI →
+                  <Sparkles className="w-4 h-4" /> Tanya AI →
                 </button>
               </section>
 
-              {/* Kartu Statistik */}
+              {/* Kartu Statistik Gabungan */}
               <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
-                  { label: 'Total Tugas', value: tasks.length, badge: 'Semua item', bg: 'var(--info-bg)', col: 'var(--info)' },
-                  { label: 'Belum Selesai', value: todoCount, badge: 'Perlu dikerjakan', bg: 'var(--warn-bg)', col: 'var(--warn)' },
-                  { label: 'Selesai', value: doneCount, badge: `${progressPct}% tuntas`, bg: 'var(--ok-bg)', col: 'var(--ok)' },
-                  { label: 'Riwayat AI', value: aiLogs.length, badge: 'Tersimpan di DB', bg: 'var(--surface-2)', col: 'var(--text-muted)' },
+                  {
+                    label: 'Total Tugas',
+                    value: totalCombined,
+                    badge: `${tasks.length} Plan • ${academicTotal} Kuliah • ${orgProjectCount} Org`,
+                    bg: 'var(--info-bg)',
+                    col: 'var(--info)',
+                  },
+                  {
+                    label: 'Belum Selesai',
+                    value: todoCombined,
+                    badge: 'Perlu dikerjakan',
+                    bg: 'var(--warn-bg)',
+                    col: 'var(--warn)',
+                  },
+                  {
+                    label: 'Selesai',
+                    value: doneCombined,
+                    badge: `${progressPct}% tuntas`,
+                    bg: 'var(--ok-bg)',
+                    col: 'var(--ok)',
+                  },
+                  {
+                    label: 'Riwayat AI',
+                    value: aiLogs.length,
+                    badge: 'Tersimpan di DB',
+                    bg: 'var(--surface-2)',
+                    col: 'var(--text-muted)',
+                  },
                 ].map((stat) => (
                   <div
                     key={stat.label}
@@ -1012,22 +1199,14 @@ export default function HomePage() {
                 ))}
               </section>
 
-              {/* Progress Bar */}
-              <section
-                className="rounded-2xl p-5 space-y-2.5"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow)' }}
-              >
-                <div className="flex justify-between text-xs font-bold">
-                  <span>Progres Penyelesaian Tugas</span>
-                  <span>{progressPct}%</span>
-                </div>
-                <div className="w-full h-2.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-2)' }}>
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{ width: `${progressPct}%`, background: 'var(--accent)' }}
-                  />
-                </div>
-              </section>
+              {/* Progress Bar Beranimasi (Circular Gauge + Shimmer) */}
+              <AnimatedProgressCard
+                total={totalCombined}
+                done={doneCombined}
+                plannerPct={plannerPct}
+                academicPct={academicPct}
+                orgPct={orgAvgProgress}
+              />
             </>
           ) : page === 'planner' ? (
             <div className="grid gap-5 lg:grid-cols-3">
@@ -1068,10 +1247,16 @@ export default function HomePage() {
                 <button
                   type="submit"
                   disabled={taskSaving}
-                  className="w-full rounded-xl py-2.5 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold cursor-pointer disabled:opacity-50"
                   style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
                 >
-                  {taskSaving ? 'Menyimpan...' : '+ Simpan Tugas'}
+                  {taskSaving ? (
+                    'Menyimpan...'
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4" /> Simpan Tugas
+                    </>
+                  )}
                 </button>
               </form>
 
@@ -1178,7 +1363,7 @@ export default function HomePage() {
                 <div>
                   <h3 className="text-sm font-extrabold">Asisten AI</h3>
                   <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    AI membaca daftar tugas di workspace ini sebagai konteks.
+                    AI membaca daftar tugas, file lampiran (PDF/DOCX/teks), serta riset Google jika diaktifkan.
                   </p>
                 </div>
 
@@ -1201,7 +1386,6 @@ export default function HomePage() {
 
                 <textarea
                   rows={4}
-                  required
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
                   placeholder="Tulis pertanyaanmu di sini..."
@@ -1209,13 +1393,75 @@ export default function HomePage() {
                   style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
                 />
 
+                {/* Lampiran File Tugas & Toggle Riset Google */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer"
+                      style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+                    >
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>Upload File Tugas</span>
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.txt,.md,.csv,.json"
+                        className="hidden"
+                        onChange={handleSelectAiFile}
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => setAiUseSearch((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition"
+                      style={
+                        aiUseSearch
+                          ? { background: 'var(--sidebar-bg)', color: 'var(--accent)' }
+                          : { background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-muted)' }
+                      }
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>{aiUseSearch ? 'Riset Google: ON' : 'Riset Google: OFF'}</span>
+                    </button>
+                  </div>
+
+                  {aiFileName && (
+                    <div
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[11px] font-semibold"
+                      style={{ background: 'var(--info-bg)', color: 'var(--info)' }}
+                    >
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Tugas dari File: {aiFileName}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiFileName('');
+                          setAiFileContent('');
+                        }}
+                        className="p-0.5 cursor-pointer shrink-0"
+                        aria-label="Hapus file"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="submit"
                   disabled={aiAsking}
-                  className="w-full rounded-xl py-2.5 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold cursor-pointer disabled:opacity-50"
                   style={{ background: 'var(--accent)', color: 'var(--accent-dark)' }}
                 >
-                  {aiAsking ? 'Meminta jawaban AI...' : '✦ Kirim ke AI'}
+                  {aiAsking ? (
+                    'Meminta jawaban AI...'
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" /> Kirim ke AI
+                    </>
+                  )}
                 </button>
               </form>
 
@@ -1266,7 +1512,7 @@ export default function HomePage() {
         </main>
       </div>
 
-      {/* BOTTOM NAVIGATION BAR (Khusus Layar HP dengan Bintang Tengah) */}
+      {/* BOTTOM NAVIGATION BAR (Khusus Layar HP dengan Tombol Tengah AI) */}
       <nav
         className="md:hidden fixed bottom-0 inset-x-0 z-20 grid grid-cols-5 h-16 px-2 items-center"
         style={{
@@ -1279,12 +1525,12 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => setPage('dashboard')}
-          className="flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition"
+          className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer transition"
           style={{
             color: page === 'dashboard' ? 'var(--accent)' : 'rgba(255,255,255,0.7)',
           }}
         >
-          <span className="text-base leading-none">⊞</span>
+          <LayoutDashboard className="w-5 h-5" />
           <span className="text-[10px] font-bold">Dashboard</span>
         </button>
 
@@ -1292,29 +1538,29 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => setPage('academic')}
-          className="flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition"
+          className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer transition"
           style={{
             color: page === 'academic' ? 'var(--accent)' : 'rgba(255,255,255,0.7)',
           }}
         >
-          <span className="text-base leading-none">🎓</span>
+          <GraduationCap className="w-5 h-5" />
           <span className="text-[10px] font-bold">Academic</span>
         </button>
 
-        {/* 3. TENGAH: Ikon Bintang Hitam + Hijau */}
+        {/* 3. TENGAH: Ikon AI */}
         <div className="flex items-center justify-center">
           <button
             type="button"
             onClick={() => setPage('ai')}
             aria-label="Buka AI Assistant"
-            className="-mt-6 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl font-black cursor-pointer shadow-lg transition active:scale-95"
+            className="-mt-6 w-14 h-14 rounded-2xl flex items-center justify-center cursor-pointer shadow-lg transition active:scale-95"
             style={{
               background: 'var(--accent)',
               color: 'var(--accent-dark)',
               border: '4px solid var(--sidebar-bg)',
             }}
           >
-            ✦
+            <Sparkles className="w-6 h-6" />
           </button>
         </div>
 
@@ -1322,12 +1568,12 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => setPage('planner')}
-          className="flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition"
+          className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer transition"
           style={{
             color: page === 'planner' ? 'var(--accent)' : 'rgba(255,255,255,0.7)',
           }}
         >
-          <span className="text-base leading-none">☰</span>
+          <ListTodo className="w-5 h-5" />
           <span className="text-[10px] font-bold">Planner</span>
         </button>
 
@@ -1335,14 +1581,14 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
-          className="flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition"
+          className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer transition"
           style={{
             color: ['files', 'ideas', 'org', 'settings'].includes(page)
               ? 'var(--accent)'
               : 'rgba(255,255,255,0.7)',
           }}
         >
-          <span className="text-base leading-none">⋯</span>
+          <MoreHorizontal className="w-5 h-5" />
           <span className="text-[10px] font-bold">Lainnya</span>
         </button>
       </nav>

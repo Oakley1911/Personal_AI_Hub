@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 
+type GroundingSource = {
+  title: string;
+  url: string;
+};
+
 function extractReplyText(data: Record<string, unknown>): string {
   const candidates = data?.candidates;
   if (Array.isArray(candidates) && candidates.length > 0) {
@@ -42,6 +47,36 @@ function extractReplyText(data: Record<string, unknown>): string {
   return 'Tidak ada jawaban yang dihasilkan oleh AI.';
 }
 
+function extractSources(data: Record<string, unknown>): GroundingSource[] {
+  const candidates = data?.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return [];
+
+  const first = candidates[0] as {
+    groundingMetadata?: {
+      groundingChunks?: Array<{
+        web?: { uri?: string; title?: string };
+      }>;
+    };
+  };
+
+  const chunks = first?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+
+  const seen = new Set<string>();
+  const sources: GroundingSource[] = [];
+
+  for (const chunk of chunks) {
+    const url = chunk?.web?.uri;
+    const title = chunk?.web?.title || url || 'Sumber Web';
+    if (typeof url === 'string' && url.startsWith('http') && !seen.has(url)) {
+      seen.add(url);
+      sources.push({ title, url });
+    }
+  }
+
+  return sources.slice(0, 6);
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -50,9 +85,18 @@ export async function POST(req: Request) {
       typeof body?.workspaceName === 'string' ? body.workspaceName : 'Workspace';
     const tasks = Array.isArray(body?.tasks) ? body.tasks : [];
 
-    if (!prompt) {
+    // Data file opsional dari fitur Upload/Import
+    const fileName =
+      typeof body?.fileName === 'string' ? body.fileName.trim() : '';
+    const fileContent =
+      typeof body?.fileContent === 'string' ? body.fileContent.trim() : '';
+
+    // Mode riset mendalam (default: true jika user meminta riset/jurnal/sumber)
+    const useSearch = Boolean(body?.useSearch);
+
+    if (!prompt && !fileContent) {
       return NextResponse.json(
-        { error: 'Pertanyaan (prompt) wajib diisi.' },
+        { error: 'Pertanyaan (prompt) atau file wajib diisi.' },
         { status: 400 }
       );
     }
@@ -62,7 +106,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            'GEMINI_API_KEY belum diisi di .env.local. Pastikan sudah menambahkan dan menyimpan lalu restart server (npm run dev).',
+            'GEMINI_API_KEY belum diisi di .env.local. Pastikan sudah menambahkan dan menyimpan lalu restart server (npm.cmd run dev).',
         },
         { status: 500 }
       );
@@ -81,28 +125,40 @@ export async function POST(req: Request) {
             .join('\n')
         : 'Belum ada tugas di workspace ini.';
 
-    const fullPrompt = `Kamu adalah asisten produktivitas ringkas di dalam aplikasi Personal AI Hub.
-Jawablah dalam bahasa Indonesia yang jelas, ramah, dan langsung ke inti.
+    const fileSection = fileContent
+      ? `\n\n=== TUGAS DARI FILE: ${fileName || 'dokumen.txt'} ===\n${fileContent.slice(0, 15000)}\n=== AKHIR FILE ===\n`
+      : '';
+
+    const fullPrompt = `Kamu adalah asisten akademik dan produktivitas cerdas di dalam aplikasi Personal AI Hub.
+Jawablah dalam bahasa Indonesia yang jelas, terstruktur, ramah, dan langsung ke inti.
+${fileContent ? 'Karena pengguna melampirkan file, awali jawabanmu dengan penanda "Tugas dari File: ' + (fileName || 'dokumen.txt') + '" lalu berikan ringkasan poin penting serta analisis/langkah penyelesaiannya.' : ''}
+${useSearch ? 'Utamakan sumber resmi, buku, atau jurnal akademik yang kredibel. Jangan pernah mengarang tautan atau referensi.' : ''}
 
 Konteks Workspace: ${workspaceName}
 Daftar Tugas saat ini:
-${taskSummary}
+${taskSummary}${fileSection}
 
-Pertanyaan pengguna:
-${prompt}`;
+Pertanyaan / Instruksi pengguna:
+${prompt || 'Tolong analisis dan rangkum isi file ini.'}`;
+
+    const requestBody: Record<string, unknown> = {
+      contents: [{ parts: [{ text: fullPrompt }] }],
+    };
+
+    if (useSearch) {
+      requestBody.tools = [{ google_search: {} }];
+    }
 
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: fullPrompt }] }],
-        }),
+        body: JSON.stringify(requestBody),
       }
     );
 
-    const data = await response.json();
+    const data = (await response.json()) as Record<string, unknown>;
 
     if (!response.ok) {
       const apiError =
@@ -111,8 +167,18 @@ ${prompt}`;
       return NextResponse.json({ error: apiError }, { status: response.status });
     }
 
-    const reply = extractReplyText(data as Record<string, unknown>);
-    return NextResponse.json({ reply });
+    let reply = extractReplyText(data);
+    const sources = extractSources(data);
+
+    // Lampirkan daftar sumber asli dari Google Search Grounding jika ada
+    if (sources.length > 0) {
+      const sourcesText = sources
+        .map((s, i) => `${i + 1}. ${s.title} — ${s.url}`)
+        .join('\n');
+      reply += `\n\nSumber Referensi:\n${sourcesText}`;
+    }
+
+    return NextResponse.json({ reply, sources });
   } catch (err) {
     return NextResponse.json(
       {
