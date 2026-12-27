@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 
+export const maxDuration = 60;
+
 type TaskInput = {
   title: string;
   priority: string;
@@ -18,7 +20,6 @@ type RequestBody = {
 const MODEL_FALLBACK_LIST = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-3.8-flash',
 ];
 
 async function callGeminiModel({
@@ -54,7 +55,7 @@ async function callGeminiModel({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10000), // batal otomatis jika lebih dari 10 detik
+      signal: AbortSignal.timeout(25000), // batal otomatis jika lebih dari 25 detik
     });
 
     const data = await res.json().catch(() => ({}));
@@ -69,7 +70,7 @@ async function callGeminiModel({
       data: {
         error: {
           message: isTimeout
-            ? `Model ${model} timeout (lebih dari 10 detik).`
+            ? `Model ${model} timeout (lebih dari 25 detik).`
             : err instanceof Error
             ? err.message
             : 'Gagal menghubungi API.',
